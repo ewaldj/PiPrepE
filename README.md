@@ -21,10 +21,9 @@ bash <(wget --header="Cache-Control: no-cache" --no-check-certificate -qO- https
 1. Overview screen and confirmation prompt `[y/N]`.
 2. Optional: new admin username and password (empty username = skip).
 3. Prompt: install GUI tools and desktop environment `[y/N]`.
-4. If GUI is selected: VNC password for the invoking user (6-8 characters, empty = skip).
-5. Prompt: reboot automatically when finished `[y/N]`.
-6. Unattended installation without further prompts. Output is mirrored to `/var/log/piprepe.log`.
-7. Summary (user, GUI, timezone, log, sources, skipped items), then reboot if requested.
+4. Prompt: reboot automatically when finished `[y/N]`.
+5. Unattended installation without further prompts. Output is mirrored to `/var/log/piprepe.log`.
+6. Summary (user, GUI, timezone, log, sources, skipped items), then reboot if requested.
 
 Packages not available via apt are skipped and listed under "Skipped items" in the summary.
 
@@ -36,7 +35,7 @@ Packages not available via apt are skipped and listed under "Skipped items" in t
 | GRUB | `grub-pc` target disk pre-seeded before apt runs, repaired after apt runs if left half-configured |
 | Time | Timezone `Europe/Vienna`, NTP enabled |
 | Shell | System-wide alias `ll='ls -la --color=auto'` in `/etc/bash.bashrc`, `TERM=vt220` mapped to `xterm-256color` |
-| MOTD | Static MOTD and dynamic network MOTD (`/etc/update-motd.d/10-piprepe-network`): interface addresses and, for active services, remote access URIs per IPv4 address (`rdp://<ip>:3389`, `vnc://<ip>:<5900+display>` with user) |
+| MOTD | Static MOTD and dynamic network MOTD (`/etc/update-motd.d/10-piprepe-network`): interface addresses and, for active services, remote access URIs per IPv4 address (`rdp://<ip>:3389`) |
 | Auto updates | `unattended-upgrades` installed, see below |
 | Raspberry Pi | If `raspi-config` exists: boot mode without autologin, root filesystem expansion (reboot required) |
 
@@ -83,27 +82,10 @@ Installed only if GUI was selected at setup.
 |---|---|
 | Desktop | `xfce4`, `xfce4-terminal`, `lightdm`, `lightdm-gtk-greeter` (only if `xfce4-session` is not installed) |
 | Applications | `code` (Microsoft repository; fallback `code-oss`), `remmina`, `zenmap`, `firefox-esr`, `blueman`, `network-manager-gnome`, `qt6-wayland` |
-| Remote access | `xrdp` (RDP, port 3389), `tigervnc-standalone-server` (VNC, see below) |
+| Remote access | `xrdp` (RDP, port 3389) |
 | Wireshark | `wireshark-custom` 4.6.9 from `gui-packages/` (see below) |
 | Default session | lightdm `user-session` set to `xfce` (X11) in `/etc/lightdm/lightdm.conf` (backup: `lightdm.conf.piprepe.bak`), `Session=` in `~/.dmrc` of invoking and new user; `autologin-session` is changed only if already set. |
 | xrdp keyboard | Per user `~/.xsessionrc` (`setxkbmap` values from `/etc/default/keyboard`) and `~/.xsession` (`startxfce4`) |
-
-### VNC sessions (TigerVNC)
-
-Each user gets an own XFCE desktop session (separate from the monitor and RDP sessions), started by `tigervncserver@:<display>.service`.
-
-| Item | Value |
-|---|---|
-| Display / port | Invoking user `:1` (TCP 5901), new user `:2` (TCP 5902); order as created, existing entries in `/etc/tigervnc/vncserver.users` are kept |
-| Mapping | `/etc/tigervnc/vncserver.users` (`:<display>=<user>`) |
-| User config | `~/.config/tigervnc/config.pl`: `$session = "xfce"`, `$localhost = "no"` (listens on all interfaces; security types `VncAuth,TLSVnc`) |
-| Session start | `~/.config/tigervnc/xstartup`: private D-Bus (`dbus-launch --exit-with-session startxfce4`), so VNC works while the same user has an RDP or monitor session |
-| Password | `~/.config/tigervnc/passwd` (VNC auth, first 8 characters only) |
-| New user | VNC password = first 8 characters of the account password; service is enabled and started |
-| Invoking user | VNC password is asked at the start of the run; service is enabled and started. Empty input skips VNC for this user (listed under "Skipped items"). An existing `passwd` is kept and not asked again |
-| Existing `config.pl` / `xstartup` | Not overwritten |
-
-Connect with a VNC client to `<ip>:<5900+display>`. The service unit warns against use in untrusted networks.
 
 ## Custom tools
 

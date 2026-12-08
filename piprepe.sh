@@ -16,7 +16,7 @@ set -euo pipefail
 # Ensure sbin directories are in PATH (may be missing when called via bash <(wget ...))
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 
-readonly VERSION="0.60"
+readonly VERSION="0.62"
 
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE="a"
@@ -85,8 +85,6 @@ readonly GUI_PACKAGES=(
     "network-manager-gnome"
     "qt6-wayland"
     "dbus-x11"
-    "tigervnc-standalone-server"
-    "tigervnc-tools"
 )
 readonly CUSTOM_GITHUB_TOOLS=(
     "eping.py|https://raw.githubusercontent.com/ewaldj/eping/main/eping.py"
@@ -105,10 +103,8 @@ readonly TERM_FIX_BLOCK='if [ "$TERM" = "vt220" ]; then
 fi'
 
 declare -a SKIPPED_ITEMS=()
-declare -a VNC_SESSIONS=()
 TARGET_USERNAME=""
 TARGET_PASSWORD=""
-INVOKING_VNC_PASSWORD=""
 REBOOT_REQUESTED="false"
 INVOKING_USERNAME=""
 DOWNLOAD_WORKSPACE=""
@@ -378,7 +374,7 @@ display_startup_overview() {
 |
 | User management
 |   - Optional: create a new admin user with password (sudo group)
-|   - All questions are asked up front (user, GUI, VNC password, reboot)
+|   - All questions are asked up front (user, GUI, reboot)
 |   - Invoking user added to sudo group if not already a member
 |   - joe + tmux config applied per user
 |
@@ -390,8 +386,8 @@ display_startup_overview() {
 |   yersinia (Layer 2 protocol test tool, from PiPrepE/packages)
 |
 | GUI tools (optional, asked at setup)
-|   xfce4 + lightdm, vs code, remmina, zenmap, xrdp, tigervnc, firefox-esr, blueman
-|   wireshark-custom 4.6.9 (self-built, from PiPrepE/gui-packages)
+|   xfce4 + lightdm, vs code, remmina, zenmap, xrdp, firefox-esr, blueman
+|   wireshark-custom 5.0.0 (self-built, from PiPrepE/gui-packages)
 |
 | Custom tools by Ewald Jeitler (installed to /usr/local/bin)
 |   eping          Parallel host reachability tester using fping + Python
@@ -409,7 +405,7 @@ display_startup_overview() {
 |   Packages in PiPrepE/packages are installed automatically
 |   (architecture-matched, e.g. iperf3 3.20, yersinia 0.8.2 + libnet9 arm64)
 |   Packages in PiPrepE/gui-packages are installed only if GUI tools
-|   are selected (e.g. wireshark-custom 4.6.9 arm64)
+|   are selected (e.g. wireshark-custom 5.0.0 arm64/amd64)
 |
 | Useful notes
 |   - Use 'll' for a colored long directory listing
@@ -521,50 +517,6 @@ prompt_for_gui_installation() {
     done
 }
 
-prompt_for_invoking_vnc_password() {
-    # VNC auth uses the first 8 characters only; empty input skips
-    local confirmation=""
-    local user_home=""
-
-    if [[ -z "$INVOKING_USERNAME" || "$INVOKING_USERNAME" == "root" ]]; then
-        return 0
-    fi
-
-    user_home="$(get_user_home_directory "$INVOKING_USERNAME" || true)"
-    if [[ -n "$user_home" && -f "${user_home}/.config/tigervnc/passwd" ]]; then
-        return 0
-    fi
-
-    while true; do
-        printf '\nEnter the VNC password for %s (max. 8 characters, empty = skip VNC for this user)\n' "$INVOKING_USERNAME"
-        printf 'VNC password: '
-        IFS= read -r -s INVOKING_VNC_PASSWORD
-        printf '\n'
-
-        if [[ -z "$INVOKING_VNC_PASSWORD" ]]; then
-            return 0
-        fi
-
-        if [[ ${#INVOKING_VNC_PASSWORD} -lt 6 || ${#INVOKING_VNC_PASSWORD} -gt 8 ]]; then
-            printf '%s\n' 'The VNC password must be 6 to 8 characters long.' >&2
-            INVOKING_VNC_PASSWORD=""
-            continue
-        fi
-
-        printf 'Confirm the VNC password: '
-        IFS= read -r -s confirmation
-        printf '\n'
-
-        if [[ "$INVOKING_VNC_PASSWORD" != "$confirmation" ]]; then
-            printf '%s\n' 'The passwords do not match. Please try again.' >&2
-            INVOKING_VNC_PASSWORD=""
-            continue
-        fi
-
-        return 0
-    done
-}
-
 prompt_for_reboot_choice() {
     local response=""
 
@@ -600,10 +552,6 @@ collect_user_credentials() {
     fi
 
     prompt_for_gui_installation
-
-    if [[ "$GUI_INSTALL_REQUESTED" == "true" ]]; then
-        prompt_for_invoking_vnc_password
-    fi
 
     prompt_for_reboot_choice
 }
@@ -828,6 +776,7 @@ install_github_directory_deb_packages() {
     local deb_url=""
     local downloaded_file=""
     local package_architecture=""
+    local file_architecture=""
     local -a installable_deb_files=()
     local found_any_deb="false"
 
@@ -854,6 +803,17 @@ install_github_directory_deb_packages() {
 
         found_any_deb="true"
         downloaded_file="${packages_directory}/${deb_name}"
+
+        # Skip other architectures by file name (name_version_arch.deb) before downloading
+        file_architecture="${deb_name%.deb}"
+        file_architecture="${file_architecture##*_}"
+        case "$file_architecture" in
+            amd64|arm64|armhf|armel|i386|riscv64|ppc64el|s390x)
+                if [[ "$file_architecture" != "$current_architecture" ]]; then
+                    continue
+                fi
+                ;;
+        esac
 
         if ! run_logged_command "Downloading package ${deb_name} from GitHub..." \
             curl -fsSL --proto '=https' --tlsv1.2 -o "$downloaded_file" "$deb_url"; then
@@ -1059,16 +1019,6 @@ if ((${#ipv4_list[@]} > 0)); then
             access_lines+=("$(printf '  %-5s %s' 'RDP' "rdp://${addr}:3389")")
         done
     fi
-    if [[ -r /etc/tigervnc/vncserver.users ]]; then
-        while IFS='=' read -r disp vuser; do
-            [[ "$disp" =~ ^:([0-9]+)$ ]] || continue
-            num="${BASH_REMATCH[1]}"
-            systemctl is-active --quiet "tigervncserver@:${num}.service" 2>/dev/null || continue
-            for addr in "${ipv4_list[@]}"; do
-                access_lines+=("$(printf '  %-5s %-28s (%s)' 'VNC' "vnc://${addr}:$((5900 + num))" "$vuser")")
-            done
-        done < <(grep -E '^:[0-9]+=' /etc/tigervnc/vncserver.users 2>/dev/null)
-    fi
     if ((${#access_lines[@]} > 0)); then
         printf '+----------------------------------------------------------------------------+\n'
         printf '| Remote Access                                                              |\n'
@@ -1106,8 +1056,8 @@ create_custom_motd() {
 |   yersinia (Layer 2 protocol test tool, from PiPrepE/packages)
 |
 | GUI tools (optional, asked at setup)
-|   xfce4 + lightdm, vs code, remmina, zenmap, xrdp, tigervnc, firefox-esr, blueman
-|   wireshark-custom 4.6.9 (self-built, from PiPrepE/gui-packages)
+|   xfce4 + lightdm, vs code, remmina, zenmap, xrdp, firefox-esr, blueman
+|   wireshark-custom 5.0.0 (self-built, from PiPrepE/gui-packages)
 |
 | Custom tools by Ewald Jeitler (installed to /usr/local/bin)
 |   eping          Parallel host reachability tester using fping + Python
@@ -1232,106 +1182,6 @@ configure_default_desktop_session() {
     done
 }
 
-ensure_vnc_config_dir() {
-    # TigerVNC 1.15 uses ~/.config/tigervnc (a legacy ~/.vnc is migrated there and
-    # the migration fails if the new directory is missing its parent or not owned by the user)
-    local username="$1"
-    local user_home="$2"
-
-    install -d -m 755 -o "$username" -g "$username" "${user_home}/.config"
-    install -d -m 700 -o "$username" -g "$username" "${user_home}/.config/tigervnc"
-}
-
-create_vnc_password_for_user() {
-    # VNC auth uses the first 8 characters of the password only
-    local username="$1"
-    local password="$2"
-    local user_home=""
-
-    user_home="$(get_user_home_directory "$username")"
-    if [[ -z "$user_home" || ! -d "$user_home" ]] || ! command_exists tigervncpasswd; then
-        SKIPPED_ITEMS+=("VNC password not created for ${username}")
-        return 0
-    fi
-
-    ensure_vnc_config_dir "$username" "$user_home"
-    printf '%s' "${password:0:8}" | tigervncpasswd -f >"${user_home}/.config/tigervnc/passwd"
-    chown "${username}:${username}" "${user_home}/.config/tigervnc/passwd"
-    chmod 600 "${user_home}/.config/tigervnc/passwd"
-}
-
-configure_vnc_sessions() {
-    # One TigerVNC session per user: display :N -> TCP port 5900+N, XFCE desktop
-    local display=1
-    local username=""
-    local user_home=""
-    local conf_path=""
-    local xstartup_path=""
-    local users_file="/etc/tigervnc/vncserver.users"
-    local -a handled_users=()
-
-    if ! command_exists tigervncserver; then
-        SKIPPED_ITEMS+=("VNC sessions skipped: tigervncserver not installed")
-        return 0
-    fi
-
-    for username in "$INVOKING_USERNAME" "$TARGET_USERNAME"; do
-        if [[ -z "$username" || "$username" == "root" ]] || ! id "$username" >/dev/null 2>&1; then
-            continue
-        fi
-        if [[ " ${handled_users[*]:-} " == *" ${username} "* ]]; then
-            continue
-        fi
-        handled_users+=("$username")
-
-        user_home="$(get_user_home_directory "$username")"
-        if [[ -z "$user_home" || ! -d "$user_home" ]]; then
-            continue
-        fi
-
-        ensure_vnc_config_dir "$username" "$user_home"
-        conf_path="${user_home}/.config/tigervnc/config.pl"
-        if [[ ! -f "$conf_path" ]]; then
-            printf '%s\n' '$session = "xfce";' '$localhost = "no";' '1;' >"$conf_path"
-            chown "${username}:${username}" "$conf_path"
-        fi
-
-        # Private D-Bus per VNC session: a second XFCE session of the same user
-        # (RDP, monitor) on the shared user bus would exit immediately
-        xstartup_path="${user_home}/.config/tigervnc/xstartup"
-        if [[ ! -f "$xstartup_path" ]]; then
-            printf '%s\n' '#!/bin/sh' \
-                'unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS' \
-                'exec dbus-launch --exit-with-session startxfce4' >"$xstartup_path"
-            chown "${username}:${username}" "$xstartup_path"
-            chmod 755 "$xstartup_path"
-        fi
-
-        if ! grep -qxF ":${display}=${username}" "$users_file" 2>/dev/null; then
-            printf ':%s=%s\n' "$display" "$username" >>"$users_file"
-        fi
-
-        if [[ "$username" == "$INVOKING_USERNAME" && -n "$INVOKING_VNC_PASSWORD" \
-            && ! -f "${user_home}/.config/tigervnc/passwd" ]]; then
-            create_vnc_password_for_user "$username" "$INVOKING_VNC_PASSWORD" \
-                || SKIPPED_ITEMS+=("VNC password creation failed for ${username}")
-        fi
-
-        if [[ ! -f "${user_home}/.config/tigervnc/passwd" ]]; then
-            SKIPPED_ITEMS+=("VNC not started for ${username}: run 'tigervncpasswd' as ${username}, then 'sudo systemctl enable --now tigervncserver@:${display}'")
-        elif run_logged_command "Enabling VNC session :${display} for ${username}..." \
-            systemctl enable --now "tigervncserver@:${display}.service"; then
-            VNC_SESSIONS+=("${username}=$((5900 + display))")
-        else
-            SKIPPED_ITEMS+=("VNC session failed for ${username} (see ${LOG_FILE})")
-        fi
-        display=$((display + 1))
-    done
-
-    unset INVOKING_VNC_PASSWORD
-    INVOKING_VNC_PASSWORD=""
-}
-
 configure_user_customizations() {
     local username=""
 
@@ -1351,7 +1201,6 @@ configure_user_customizations() {
 
     if [[ "$GUI_INSTALL_REQUESTED" == "true" ]]; then
         run_logged_command "Configuring xrdp keyboard and session..." configure_xrdp_keyboard
-        run_logged_command "Configuring VNC sessions..." configure_vnc_sessions
         run_logged_command "Setting default desktop session (${DESKTOP_SESSION_NAME})..." configure_default_desktop_session
     fi
 
@@ -1372,11 +1221,6 @@ configure_user_accounts() {
         fi
 
         run_logged_command "Setting password for ${TARGET_USERNAME}..." set_user_password
-        if [[ "$GUI_INSTALL_REQUESTED" == "true" ]]; then
-            if ! create_vnc_password_for_user "$TARGET_USERNAME" "$TARGET_PASSWORD"; then
-                SKIPPED_ITEMS+=("VNC password creation failed for ${TARGET_USERNAME}")
-            fi
-        fi
 
         if getent group sudo >/dev/null 2>&1; then
             run_logged_command "Adding ${TARGET_USERNAME} to sudo group..." /usr/sbin/usermod -aG sudo "$TARGET_USERNAME"
@@ -1621,9 +1465,6 @@ build_summary_message() {
     printf ' GUI tools installed   : %s\n' "$gui_summary"
     printf ' Timezone              : %s\n' "$DEFAULT_TIMEZONE"
     printf ' Live log file         : %s\n' "$LOG_FILE"
-    if ((${#VNC_SESSIONS[@]} > 0)); then
-        printf ' VNC (user=port)      : %s\n' "${VNC_SESSIONS[*]}"
-    fi
     printf ' GitHub tools          : %s\n' "$LOCAL_BIN_DIR"
     printf ' GitHub .deb source    : %s\n' "$GITHUB_PACKAGES_REPO_PAGE"
     if [[ "$GUI_INSTALL_REQUESTED" == "true" ]]; then
